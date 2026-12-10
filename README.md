@@ -32,8 +32,9 @@ with cad-kernel's own constructors, and its extrusions, revolutions and screws w
 revolution and screw of a profile, each about the origin and moved onto its frame. It answers the
 booleans, the booleans of many (cad-kernel's Boolean of any number of solids at once), volume and
 area, the validity check, classification, outward normals, rigid and affine maps, fillets,
-offsets, shells, meshes, STEP writing and reading, and the deletion of faces with cad-kernel's own,
-naming edges and faces by cad-kernel's reading of the point onto them. The centroid is cad-kernel's
+offsets, shells, meshes, STEP writing and reading, the deletion of faces and the drafting of faces
+with cad-kernel's own, naming edges and faces by cad-kernel's reading of the point onto them. A
+draft pulls every face one way, not parted at the neutral plane. The centroid is cad-kernel's
 first moments of the solid over its volume, all from its one call of the solid's moments. A file of
 several solids is not read, since cad-kernel reads each as a solid of its own. A thicken is cad-kernel's sweep of one face along its normal; a
 thicken of several faces at once, and a normal at a point several faces meet at, are unsupported.
@@ -46,12 +47,11 @@ says both.
 cad-kernel says a result is empty by a B-rep with no faces, and the adapter reads that, and nothing
 else, as the empty solid.
 
-Left out of `supports`, since cad-kernel 0.26 has no one call of the protocol's shape for it:
+Left out of `supports`, since cad-kernel 0.35 has no one call of the protocol's shape for it:
 
 - Lofts: its loft takes the walls' B-spline nets, not the sections.
 - Sweeps: it carries a profile along one line, turn or screw; the protocol's paths join several.
 - Chamfers: its flat along an edge is the piece a chamfer cuts away, not the solid chamfered.
-- Drafts: it drafts a profile as it extrudes it, not a solid's faces.
 - Splits: its split takes sheets reaching past the solid, not a plane.
 - Sections: its section reads solids of revolution only.
 - The least bounding box: its box is never smaller than the solid, but not the least.
@@ -62,7 +62,8 @@ Left out of `supports`, since cad-kernel 0.26 has no one call of the protocol's 
   point, curvatures, distance, interference, Betti numbers, projections, displays and ray casts,
   which it does not have.
 
-Profile splines are refused until the adapter gives them as cad-kernel's B-splines.
+A profile's spline is cad-kernel's B-spline on the same degree, knots and points, a loop of one
+spline closing smoothly read round, as cad-kernel has done since 0.29.
 
 ## Setup
 

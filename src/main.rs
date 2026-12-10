@@ -3,24 +3,18 @@
 
 use std::f64::consts::TAU;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use brep_protocol::{Refusal, model, model::Primitive, profile};
-use cad_kernel::affine::Affine;
-use cad_kernel::defeature::deleted;
-use cad_kernel::step_read::{self, Why};
-use cad_kernel::{KernelError, Kind};
-use cad_kernel::boolean::{Op, combined, selected};
-use cad_kernel::build::{
-    Profile, ProfileEdge, block, cone, prism, revolve, screwed, sphere, torus,
+use cad_kernel::boolean::selected;
+use cad_kernel::draft::{Draft, drafted};
+use cad_kernel::exchange::{self, Fit, Why};
+use cad_kernel::space::{cross, distance, dot};
+use cad_kernel::{
+    Affine, BSpline, Brep, Frame, Join, KernelError, Kind, Located, Op, Place, Profile,
+    ProfileEdge, Rigid, Side, V, area, block, combined, cone, deleted, grown, normal_sweep, prism,
+    revolve, rounded, screwed, shelled, shrunk, sphere, tolerance, torus, volume,
 };
-use cad_kernel::geom::{Frame, Rigid, V, tolerance};
-use cad_kernel::offset::{Join, Side, grown, normal_sweep, shelled, shrunk};
-use cad_kernel::props;
-use cad_kernel::query::{Located, Place};
-use cad_kernel::rounds::rounded;
-use cad_kernel::step::Fit;
-use cad_kernel::topo::Brep;
-use cad_kernel::util::space::{cross, distance, dot};
 
 /// The contract's `10·ε`, within which a point names an edge or a face.
 const ADDRESS: f64 = 1e-6;
@@ -35,15 +29,11 @@ struct CadKernel;
 
 /// The empty solid: cad-kernel says a result is empty by a B-rep with no faces.
 fn empty() -> Brep {
-    Brep {
-        vertices: Vec::new(),
-        edges: Vec::new(),
-        faces: Vec::new(),
-    }
+    Brep::default()
 }
 
 fn is_empty(b: &Brep) -> bool {
-    b.faces.is_empty()
+    b.faces().is_empty()
 }
 
 /// cad-kernel's working tolerance for a solid: a part in 10⁹ of its size.
@@ -90,7 +80,8 @@ impl Plane {
 
 /// The suite's profile as one of cad-kernel's, drawn in `plane`. cad-kernel reads a loop's edges in
 /// any direction, each arc counter-clockwise about its frame's z, so a clockwise arc is the same
-/// span read from its other end.
+/// span read from its other end. A periodic spline is cad-kernel's B-spline on the same degree, knots and
+/// points, over the same domain; cad-kernel reads a loop of one spline closing smoothly round.
 fn sketch(p: &profile::Profile, plane: Plane) -> Result<Profile, Refusal> {
     let edge = |s: &profile::Seg| -> Result<ProfileEdge, Refusal> {
         match *s {
@@ -119,9 +110,11 @@ fn sketch(p: &profile::Profile, plane: Plane) -> Result<Profile, Refusal> {
                     span,
                 })
             }
-            profile::Seg::Spline(_) => Err(Refusal::unsupported(
-                "the adapter does not yet give a periodic spline as cad-kernel's B-spline",
-            )),
+            profile::Seg::Spline(ref sp) => {
+                let poles = sp.ctrl.iter().map(|&c| plane.point(c)).collect();
+                let b = BSpline::new(sp.degree, sp.knots.clone(), poles).map_err(refusal)?;
+                Ok(ProfileEdge::Spline(Arc::new(b)))
+            }
             profile::Seg::Conic { .. } => Err(Refusal::unsupported(
                 "cad-kernel profiles have no conic segment",
             )),
@@ -206,13 +199,13 @@ fn make(p: &Primitive) -> Result<Brep, Refusal> {
             ));
         }
     };
-    Ok(b.map_err(Refusal::failed)?.moved(&placement(frame)?))
+    Ok(b.map_err(refusal)?.moved(&placement(frame)?))
 }
 
 /// The boolean of `a` and `b`, where neither is empty.
 fn boolean(op: Op, a: &Brep, b: &Brep) -> Result<Brep, Refusal> {
     match (op, is_empty(a), is_empty(b)) {
-        (_, false, false) => combined(a, b, op, 0.0).map_err(|e| Refusal::failed(e.msg)),
+        (_, false, false) => combined(a, b, op, 0.0).map_err(refusal),
         (Op::Union, _, true) | (Op::Cut, _, true) => Ok(a.clone()),
         (Op::Union, true, false) => Ok(b.clone()),
         _ => Ok(empty()),
@@ -226,7 +219,7 @@ fn edges_at(b: &Brep, points: &[model::Vec3]) -> Result<Vec<usize>, Refusal> {
     points
         .iter()
         .map(|&p| {
-            (0..b.edges.len())
+            (0..b.edges().len())
                 .map(|e| (located.nearest(e as u32, p).1, e))
                 .filter(|(d, _)| *d <= ADDRESS)
                 .min_by(|x, y| x.0.total_cmp(&y.0))
@@ -256,28 +249,30 @@ fn faces_at(b: &Brep, points: &[model::Vec3]) -> Result<Vec<usize>, Refusal> {
 /// The faces of `b` whose surface passes within `10·ε` of `p`, by the foot cad-kernel reads the
 /// point onto, and that hold it.
 fn faces_through(b: &Brep, located: &Located, p: model::Vec3) -> Vec<usize> {
-    (0..b.faces.len())
+    (0..b.faces().len())
         .filter(|&fi| {
-            let foot = b.faces[fi].surface.point(located.uv(fi, p));
+            let foot = b.faces()[fi].surface.point(located.uv(fi, p));
             distance(foot, p) <= ADDRESS && located.face_place(fi, p) != Place::Out
         })
         .collect()
 }
 
 /// A refusal for one of cad-kernel's errors, by its kind: a road of another kind than the one
-/// asked for is one cad-kernel has not built, and anything else a call that did not work.
+/// asked for is one cad-kernel has not built, and anything else, a search that proved nothing
+/// and a build past its budget among them, a call that did not work.
 fn refusal(e: KernelError) -> Refusal {
     match e.kind {
         Kind::Refused => Refusal::unsupported(e.msg),
-        Kind::Failed => Refusal::failed(e.msg),
-        _ => Refusal::failed(format!("{:?}: {}", e.kind, e.msg)),
+        Kind::Failed | Kind::Unproved | Kind::Stopped | Kind::Open | Kind::NotManifold => {
+            Refusal::failed(format!("{:?}: {}", e.kind, e.msg))
+        }
     }
 }
 
 /// `p ↦ M·p + t` for the rows `[M | t]`, by cad-kernel's affine map of a whole solid.
 fn mapped(s: &Brep, m: [[f64; 4]; 3]) -> Result<Brep, Refusal> {
-    let a = Affine::new(m.map(|r| [r[0], r[1], r[2]]), [m[0][3], m[1][3], m[2][3]])
-        .map_err(Refusal::invalid)?;
+    let a =
+        Affine::new(m.map(|r| [r[0], r[1], r[2]]), [m[0][3], m[1][3], m[2][3]]).map_err(refusal)?;
     Ok(s.mapped(&a))
 }
 
@@ -289,7 +284,7 @@ impl brep_protocol::Kernel for CadKernel {
     }
 
     fn version(&self) -> String {
-        "0.26.0".into()
+        "0.35.0".into()
     }
 
     /// cad-kernel's tolerance is relative, a part in 10⁹ of a solid's size; at the 100 mm the
@@ -327,7 +322,7 @@ impl brep_protocol::Kernel for CadKernel {
             _ => {
                 let t = solids.iter().map(|s| tol(s)).fold(0.0, f64::max);
                 let keep = |m: &[bool]| m.iter().any(|&x| x);
-                Ok(selected(&solids, &keep, t).map_err(Refusal::failed)?.brep)
+                Ok(selected(&solids, &keep, t).map_err(refusal)?.brep)
             }
         }
     }
@@ -345,16 +340,16 @@ impl brep_protocol::Kernel for CadKernel {
         }
         let t = operands.iter().map(|s| tol(s)).fold(0.0, f64::max);
         let keep = |m: &[bool]| m[0] && !m[1..].iter().any(|&x| x);
-        Ok(selected(&operands, &keep, t).map_err(Refusal::failed)?.brep)
+        Ok(selected(&operands, &keep, t).map_err(refusal)?.brep)
     }
 
     fn volume(&mut self, s: &Brep) -> Result<f64, Refusal> {
-        Ok(props::volume(s))
+        Ok(volume(s))
     }
 
     /// The boundary's area: cad-kernel measures it face by face.
     fn area(&mut self, s: &Brep) -> Result<f64, Refusal> {
-        Ok(s.faces.iter().map(|f| props::area(s, f)).sum())
+        Ok(s.faces().iter().map(|f| area(s, f)).sum())
     }
 
     fn check(&mut self, s: &Brep) -> Result<Vec<String>, Refusal> {
@@ -395,7 +390,7 @@ impl brep_protocol::Kernel for CadKernel {
             return Err(Refusal::invalid("nothing to fillet"));
         }
         let found = edges_at(s, edges)?;
-        rounded(s, &found, radius, tol(s)).map_err(Refusal::failed)
+        rounded(s, &found, radius, tol(s)).map_err(refusal)
     }
 
     /// Every point within `d` of the solid: cad-kernel's growth with round joins, or its
@@ -409,7 +404,7 @@ impl brep_protocol::Kernel for CadKernel {
         } else {
             grown(s, d, Join::Round)
         };
-        r.map_err(Refusal::failed)
+        r.map_err(refusal)
     }
 
     /// The wall every point of the solid within `t` of its other faces: cad-kernel's hollowing
@@ -419,7 +414,7 @@ impl brep_protocol::Kernel for CadKernel {
             return Err(Refusal::invalid("nothing to shell"));
         }
         let found = faces_at(s, open)?;
-        shelled(s, &found, t, Side::In, Join::Round).map_err(Refusal::failed)
+        shelled(s, &found, t, Side::In, Join::Round).map_err(refusal)
     }
 
     /// cad-kernel sweeps one face along its normal per call: a face swept from 0 to `t`, or from
@@ -434,7 +429,7 @@ impl brep_protocol::Kernel for CadKernel {
             ));
         };
         let span = if t < 0.0 { [t, 0.0] } else { [0.0, t] };
-        normal_sweep(s, fi, span).map_err(Refusal::failed)
+        normal_sweep(s, fi, span).map_err(refusal)
     }
 
     /// cad-kernel's deletion of faces, the faces round them run on until they close the gap.
@@ -446,6 +441,31 @@ impl brep_protocol::Kernel for CadKernel {
         deleted(s, &found, tol(s)).map_err(refusal)
     }
 
+    /// cad-kernel's faces drafted: each turned about where it crosses the plane through `origin`
+    /// square to `pull` until it leans `angle` from the pull, into the material as it rises along
+    /// it, the faces round it run on or trimmed to meet it. Every face pulled one way, not parted
+    /// at the plane.
+    fn draft(
+        &mut self,
+        s: &Brep,
+        faces: &[model::Vec3],
+        origin: model::Vec3,
+        pull: model::Vec3,
+        angle: f64,
+    ) -> Result<Brep, Refusal> {
+        if is_empty(s) {
+            return Err(Refusal::invalid("an empty solid has no face to draft"));
+        }
+        let found = faces_at(s, faces)?;
+        let draft = Draft {
+            pull,
+            neutral: origin,
+            angle,
+            parted: false,
+        };
+        drafted(s, &found, &draft, tol(s)).map_err(refusal)
+    }
+
     /// The balance point from cad-kernel's moments of the solid about the origin: its first
     /// moments over its volume.
     fn centroid(&mut self, s: &Brep) -> Result<Option<model::Vec3>, Refusal> {
@@ -453,11 +473,12 @@ impl brep_protocol::Kernel for CadKernel {
             return Ok(None);
         }
         let want = std::array::from_fn(|k| k < 4);
-        let m = props::moments(s, [0.0; 3], 1.0, want);
+        let m = cad_kernel::props::moments(s, [0.0; 3], 1.0, want);
         Ok(Some([m[1] / m[0], m[2] / m[0], m[3] / m[0]]))
     }
 
-    /// cad-kernel's outward normal of the one face a point lies on.
+    /// cad-kernel's outward normal of the one face a point lies on, read on that face's own
+    /// stretch of its surface.
     fn normal(
         &mut self,
         s: &Brep,
@@ -471,7 +492,7 @@ impl brep_protocol::Kernel for CadKernel {
             .iter()
             .map(|&p| match faces_through(s, &located, p)[..] {
                 [] => Ok(None),
-                [fi] => Ok(s.faces[fi].outward(p)),
+                [fi] => Ok(located.outward(fi, p)),
                 _ => Err(Refusal::unsupported(
                     "a point on an edge or a vertex, where several faces meet",
                 )),
@@ -483,7 +504,7 @@ impl brep_protocol::Kernel for CadKernel {
         if is_empty(s) {
             return Ok(brep_protocol::Mesh::default());
         }
-        let m = cad_kernel::mesh::mesh(s, tolerance, ANGULAR).map_err(Refusal::failed)?;
+        let m = cad_kernel::mesh(s, tolerance, ANGULAR).map_err(refusal)?;
         Ok(brep_protocol::Mesh::new(m.pts, m.tris))
     }
 
@@ -491,13 +512,13 @@ impl brep_protocol::Kernel for CadKernel {
         if is_empty(s) {
             return Err(Refusal::invalid("an empty solid has no STEP"));
         }
-        cad_kernel::step::write(s, "solid", tol(s), Fit::Within(STEP_FIT)).map_err(Refusal::failed)
+        exchange::write(s, "solid", tol(s), Fit::Within(STEP_FIT)).map_err(refusal)
     }
 
     /// cad-kernel's STEP reader. It gives each solid of a file as a solid of its own, so a file of
     /// several is one it does not read as one set.
     fn read_step(&mut self, text: &str) -> Result<Brep, Refusal> {
-        let mut solids = step_read::read(text).map_err(|e| match e.why {
+        let mut solids = exchange::read(text).map_err(|e| match e.why {
             Why::Unsupported => Refusal::unsupported(e.to_string()),
             Why::Malformed | Why::Empty | Why::Open | Why::NotManifold => {
                 Refusal::invalid(e.to_string())
@@ -512,7 +533,7 @@ impl brep_protocol::Kernel for CadKernel {
         }
     }
 
-    /// What cad-kernel 0.26 has one call of the protocol's shape for. Left out with the operations
+    /// What cad-kernel 0.35 has one call of the protocol's shape for. Left out with the operations
     /// it does not have: the chamfers, since its flat along an edge is the piece a chamfer cuts
     /// away and not the solid chamfered, and the bounding box, since its box round a solid is
     /// never smaller than it where the protocol asks for the least one, and the inertia, since its
@@ -539,6 +560,7 @@ impl brep_protocol::Kernel for CadKernel {
             "write_step",
             "read_step",
             "delete_faces",
+            "draft",
             "centroid",
             "volume",
             "area",
