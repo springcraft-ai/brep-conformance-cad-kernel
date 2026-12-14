@@ -284,7 +284,7 @@ impl brep_protocol::Kernel for CadKernel {
     }
 
     fn version(&self) -> String {
-        "0.35.0".into()
+        "0.39.0".into()
     }
 
     /// cad-kernel's tolerance is relative, a part in 10⁹ of a solid's size; at the 100 mm the
@@ -533,7 +533,7 @@ impl brep_protocol::Kernel for CadKernel {
         }
     }
 
-    /// What cad-kernel 0.35 has one call of the protocol's shape for. Left out with the operations
+    /// What cad-kernel 0.39 has one call of the protocol's shape for. Left out with the operations
     /// it does not have: the chamfers, since its flat along an edge is the piece a chamfer cuts
     /// away and not the solid chamfered, and the bounding box, since its box round a solid is
     /// never smaller than it where the protocol asks for the least one, and the inertia, since its

@@ -15,9 +15,9 @@ dependencies = [
 
 [[package]]
 name = "cad-kernel"
-version = "0.35.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2eb04fb8e6aa63a8b864f4b420d8eb5f944d01644d549d455275875955ad855c"
+checksum = "921dde623fbe6dfc3dc3914b847c974dd41bfcb57b2805f63f0fc61f278e8223"
 
 [[package]]
 name = "cad-kernel-adapter"
