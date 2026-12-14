@@ -47,7 +47,7 @@ says both.
 cad-kernel says a result is empty by a B-rep with no faces, and the adapter reads that, and nothing
 else, as the empty solid.
 
-Left out of `supports`, since cad-kernel 0.35 has no one call of the protocol's shape for it:
+Left out of `supports`, since cad-kernel 0.39 has no one call of the protocol's shape for it:
 
 - Lofts: its loft takes the walls' B-spline nets, not the sections.
 - Sweeps: it carries a profile along one line, turn or screw; the protocol's paths join several.
@@ -58,8 +58,9 @@ Left out of `supports`, since cad-kernel 0.35 has no one call of the protocol's 
 - Inertia: its moments are about a point the caller gives, and the centroid about which the
   protocol asks for them takes a call of its own.
 - Sewing: it sews named sheets and planar faces it is given, not the loose faces of a STEP file.
-- Slabs, blends of unequal, varying or other-shaped section, face offsets and moves, the nearest
-  point, curvatures, distance, interference, Betti numbers, projections, displays and ray casts,
+- The nearest point: its nearest feature, new in 0.37, is read only within a reach the caller
+  gives, and gives none for a point inside the solid or on its boundary.
+- Slabs, blends of unequal, varying or other-shaped section, face offsets and moves, curvatures, distance, interference, Betti numbers, projections, displays and ray casts,
   which it does not have.
 
 A profile's spline is cad-kernel's B-spline on the same degree, knots and points, a loop of one
