@@ -47,7 +47,7 @@ says both.
 cad-kernel says a result is empty by a B-rep with no faces, and the adapter reads that, and nothing
 else, as the empty solid.
 
-Left out of `supports`, since cad-kernel 0.40 has no one call of the protocol's shape for it:
+Left out of `supports`, since cad-kernel 0.42 has no one call of the protocol's shape for it:
 
 - Lofts: its loft takes the walls' B-spline nets, not the sections.
 - Sweeps: it carries a profile along one line, turn or screw; the protocol's paths join several.
