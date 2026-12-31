@@ -8,4 +8,4 @@ publish = false
 
 [dependencies]
 brep-protocol = "2"
-cad-kernel = "=0.42.1"
+cad-kernel = "=0.45.2"

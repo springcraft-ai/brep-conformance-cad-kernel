@@ -11,7 +11,7 @@ use cad_kernel::draft::{Draft, drafted};
 use cad_kernel::exchange::{self, Fit, Why};
 use cad_kernel::space::{cross, distance, dot};
 use cad_kernel::{
-    Affine, BSpline, Brep, Frame, Join, KernelError, Kind, Located, Op, Place, Profile,
+    Affine, BSpline, Brep, Distances, Frame, Join, KernelError, Kind, Located, Op, Place, Profile,
     ProfileEdge, Rigid, Side, V, area, block, combined, cone, deleted, grown, normal_sweep, prism,
     revolve, rounded, screwed, shelled, shrunk, sphere, tolerance, torus, volume,
 };
@@ -258,14 +258,14 @@ fn faces_through(b: &Brep, located: &Located, p: model::Vec3) -> Vec<usize> {
 }
 
 /// A refusal for one of cad-kernel's errors, by its kind: a road of another kind than the one
-/// asked for is one cad-kernel has not built, and anything else, a search that proved nothing
-/// and a build past its budget among them, a call that did not work.
+/// asked for is one cad-kernel has not built, a shape cad-kernel shows does not exist (a ball wider
+/// than its wall) an input with no answer, and anything else, a search that proved nothing, a
+/// build past its budget and a kind newer than this adapter among them, a call that did not work.
 fn refusal(e: KernelError) -> Refusal {
     match e.kind {
         Kind::Refused => Refusal::unsupported(e.msg),
-        Kind::Failed | Kind::Unproved | Kind::Stopped | Kind::Open | Kind::NotManifold => {
-            Refusal::failed(format!("{:?}: {}", e.kind, e.msg))
-        }
+        Kind::Impossible => Refusal::invalid(format!("{:?}: {}", e.kind, e.msg)),
+        _ => Refusal::failed(format!("{:?}: {}", e.kind, e.msg)),
     }
 }
 
@@ -284,7 +284,7 @@ impl brep_protocol::Kernel for CadKernel {
     }
 
     fn version(&self) -> String {
-        "0.42.1".into()
+        "0.45.2".into()
     }
 
     /// cad-kernel's tolerance is relative, a part in 10⁹ of a solid's size; at the 100 mm the
@@ -375,6 +375,26 @@ impl brep_protocol::Kernel for CadKernel {
                 Place::Out => model::Side::Out,
             })
             .collect())
+    }
+
+    /// cad-kernel's proved nearest point of the boundary, with its distance signed by the side of
+    /// the solid the point stands on: the point itself where cad-kernel says the solid holds it,
+    /// that boundary point where it says the point stands outside.
+    fn closest(&mut self, s: &Brep, points: &[model::Vec3]) -> Result<Vec<model::Vec3>, Refusal> {
+        if is_empty(s) {
+            return Err(Refusal::invalid("an empty solid has no point"));
+        }
+        let distances = Distances::new(s.clone(), tol(s), tol(s)).map_err(refusal)?;
+        points
+            .iter()
+            .map(|&p| match distances.nearest(p) {
+                Some(n) if n.signed < 0.0 => Ok(p),
+                Some(n) => Ok(n.at),
+                None => Err(Refusal::failed(format!(
+                    "cad-kernel proved no side of the solid for {p:?}"
+                ))),
+            })
+            .collect()
     }
 
     fn transform(&mut self, s: &Brep, matrix: [[f64; 4]; 3]) -> Result<Brep, Refusal> {
@@ -533,7 +553,7 @@ impl brep_protocol::Kernel for CadKernel {
         }
     }
 
-    /// What cad-kernel 0.42 has one call of the protocol's shape for. Left out with the operations
+    /// What cad-kernel 0.45 has one call of the protocol's shape for. Left out with the operations
     /// it does not have: the chamfers, since its flat along an edge is the piece a chamfer cuts
     /// away and not the solid chamfered, and the bounding box, since its box round a solid is
     /// never smaller than it where the protocol asks for the least one, and the inertia, since its
@@ -565,6 +585,7 @@ impl brep_protocol::Kernel for CadKernel {
             "volume",
             "area",
             "classify",
+            "closest",
             "normal",
             "check",
             "mesh",
